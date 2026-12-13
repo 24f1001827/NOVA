@@ -20,7 +20,7 @@ def register_memory_and_undo_tools(
 ) -> None:
     """Register structured preference, project-state, semantic/episodic recall, and rollback tools."""
 
-    @registry.tool(risk=RiskTier.READ_ONLY, category="memory")
+    @registry.tool(risk=RiskTier.REVERSIBLE, category="memory")
     def remember_preference(key: str, value: str) -> dict[str, Any]:
         """Store or update a persistent user preference, workflow rule, or shortcut alias.
 
@@ -35,7 +35,7 @@ def register_memory_and_undo_tools(
         """Retrieve all saved user preferences and workflow shortcuts."""
         return {"preferences": memory.list_preferences()}
 
-    @registry.tool(risk=RiskTier.READ_ONLY, category="memory")
+    @registry.tool(risk=RiskTier.REVERSIBLE, category="memory")
     def save_project_context(
         name: str,
         working_directory: str,
@@ -66,7 +66,7 @@ def register_memory_and_undo_tools(
         projects = memory.list_projects()
         return {"count": len(projects), "projects": projects}
 
-    @registry.tool(risk=RiskTier.READ_ONLY, category="memory")
+    @registry.tool(risk=RiskTier.REVERSIBLE, category="memory")
     def save_memory_fact(
         topic: str,
         fact: str,

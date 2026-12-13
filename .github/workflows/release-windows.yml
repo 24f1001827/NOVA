@@ -1,0 +1,48 @@
+name: Build & Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python 3.13 & sync dependencies
+        run: |
+          uv python install 3.13
+          uv sync
+          uv pip install pyinstaller
+
+      - name: Run linter & 42-task evaluation benchmark
+        run: |
+          uv run --no-sync ruff check src tests scripts
+          uv run --no-sync pytest -q
+          uv run --no-sync nova eval
+
+      - name: Build standalone NOVA.exe via PyInstaller
+        run: uv run --no-sync python scripts/build_exe.py
+
+      - name: Package NOVA-Setup.exe via Inno Setup
+        shell: pwsh
+        run: |
+          iscc scripts/nova_installer.iss
+
+      - name: Upload NOVA-Setup.exe to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/installer/NOVA-Setup-*.exe

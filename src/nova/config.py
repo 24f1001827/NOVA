@@ -167,11 +167,11 @@ class NovaSettings(BaseSettings):
         if self.tts_provider == "local":
             return "local"
 
-        # Auto: Gemini TTS or Groq Orpheus when keys exist, else native offline Windows SAPI
-        if self.has_gemini_key:
-            return "gemini"
+        # Auto: Groq Orpheus (~300ms low-latency) -> Gemini TTS -> native offline Windows SAPI
         if self.has_groq_key:
             return "groq"
+        if self.has_gemini_key:
+            return "gemini"
         return "local"
 
 

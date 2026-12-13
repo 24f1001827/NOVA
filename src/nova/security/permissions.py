@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import secrets
+import time
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -26,6 +30,74 @@ class PermissionCheck(BaseModel):
 
     decision: PolicyDecision
     reason: str
+    escalated: bool = False
+
+
+class ApprovalToken(BaseModel):
+    """Single-use, argument-bound approval receipt preventing stale or replayed approvals."""
+
+    token_id: str
+    session_id: str
+    tool_name: str
+    args_digest: str
+    expires_at: float
+
+
+def canonical_args_digest(arguments: dict[str, Any]) -> str:
+    """Compute a deterministic SHA-256 digest of canonicalized tool arguments."""
+    canonical = json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class ApprovalTokenStore:
+    """Issues and enforces single-use, argument-bound, expiring ApprovalTokens."""
+
+    def __init__(self) -> None:
+        self._active: dict[str, ApprovalToken] = {}
+        self._consumed: set[str] = set()
+
+    def issue(
+        self,
+        *,
+        session_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        ttl_seconds: float = 120.0,
+    ) -> ApprovalToken:
+        token = ApprovalToken(
+            token_id=secrets.token_urlsafe(16),
+            session_id=session_id,
+            tool_name=tool_name,
+            args_digest=canonical_args_digest(arguments),
+            expires_at=time.monotonic() + ttl_seconds,
+        )
+        self._active[token.token_id] = token
+        return token
+
+    def verify_and_consume(
+        self,
+        token: ApprovalToken,
+        *,
+        session_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> tuple[bool, str | None]:
+        if token.token_id in self._consumed:
+            return False, "Approval token was already consumed (replay rejected)."
+        stored = self._active.get(token.token_id)
+        if stored is None:
+            return False, "Unknown or unissued approval token."
+        if time.monotonic() > stored.expires_at:
+            self._active.pop(token.token_id, None)
+            return False, "Approval token has expired; please re-confirm."
+        if stored.session_id != session_id or stored.tool_name != tool_name:
+            return False, "Approval token does not match the current session or tool."
+        if stored.args_digest != canonical_args_digest(arguments):
+            return False, "Stale approval rejected: tool arguments changed after authorization."
+
+        self._active.pop(token.token_id, None)
+        self._consumed.add(token.token_id)
+        return True, None
 
 
 _SENSITIVE_DIR_SEGMENTS = {
@@ -96,11 +168,66 @@ def _extract_candidate_paths(arguments: dict[str, Any]) -> list[str]:
     return candidates
 
 
+_HIGH_CONSEQUENCE_CLICK_RE = re.compile(
+    r"\b("
+    r"purchase|buy\s+now|checkout|place\s+order|pay\s+now|transfer|wire|"
+    r"delete|remove|erase|purge|uninstall|deactivate|close\s+account|"
+    r"submit|send\s+(?:email|message|money|payment)|confirm\s+(?:order|payment|delete|transfer)|"
+    r"format|factory\s+reset|sign\s+out|log\s+out"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_SENSITIVE_INPUT_CONTEXT_RE = re.compile(
+    r"\b("
+    r"bank|banking|payment|credit\s*card|cvv|password|passcode|otp|pin|"
+    r"powershell|cmd\.exe|terminal|command\s+prompt|registry|admin"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _check_argument_escalation(spec: ToolSpec, arguments: dict[str, Any]) -> str | None:
+    """Inspect tool arguments & target context to escalate high-consequence actions."""
+    if spec.name in {"browser_click", "click_window_control"}:
+        targets: list[str] = []
+        for k in ("target", "control_name", "window_title"):
+            val = arguments.get(k)
+            if isinstance(val, str) and val.strip():
+                targets.append(val)
+        ctrl_list = arguments.get("control_names")
+        if isinstance(ctrl_list, list):
+            targets.extend(str(c) for c in ctrl_list if str(c).strip())
+        combined = " ".join(targets)
+        match = _HIGH_CONSEQUENCE_CLICK_RE.search(combined)
+        if match:
+            return (
+                f"Argument-aware policy escalation: '{spec.name}' targets high-consequence "
+                f"action '{match.group(0)}' ({combined[:80]})."
+            )
+
+    if spec.name in {"browser_type_text", "send_keyboard_input"}:
+        context_str = " ".join(
+            str(arguments.get(k, ""))
+            for k in ("target", "window_title", "text")
+            if arguments.get(k)
+        )
+        match = _SENSITIVE_INPUT_CONTEXT_RE.search(context_str)
+        if match:
+            return (
+                f"Argument-aware policy escalation: '{spec.name}' targets sensitive "
+                f"context '{match.group(0)}'."
+            )
+
+    return None
+
+
 class PermissionGate:
-    """Enforces path boundaries, destructive command blocks, and risk tiers."""
+    """Enforces path boundaries, destructive command blocks, argument-aware escalation, and risk tiers."""
 
     def __init__(self, *, auto_approve_reversible: bool = True) -> None:
         self.auto_approve_reversible = auto_approve_reversible
+        self.tokens = ApprovalTokenStore()
 
     def check_path_safety(self, raw_path: str, *, is_mutation: bool) -> tuple[bool, str | None]:
         """Verify that a path does not violate credential or OS protection boundaries."""
@@ -176,6 +303,15 @@ class PermissionGate:
                     decision=PolicyDecision.BLOCK,
                     reason=error_reason or "Blocked command.",
                 )
+
+        # Argument & context-aware escalation (evaluates consequences beyond static tool tier)
+        escalation_reason = _check_argument_escalation(spec, arguments)
+        if escalation_reason is not None:
+            return PermissionCheck(
+                decision=PolicyDecision.REQUIRE_CONFIRMATION,
+                reason=escalation_reason,
+                escalated=True,
+            )
 
         # Evaluate tool risk tier
         if spec.risk_tier == RiskTier.READ_ONLY:

@@ -57,10 +57,21 @@ def build_agent_graph(
             )
             recalled = hybrid_memory.build_recall_context(latest_user)
 
+        active_ctx = ""
+        active_tool = executor.registry.get("get_active_window")
+        if active_tool is not None:
+            try:
+                aw = active_tool.fn()
+                if isinstance(aw, dict) and aw.get("title"):
+                    active_ctx = f"{aw.get('process_name', 'App')} — {str(aw.get('title'))[:100]}"
+            except Exception:  # noqa: BLE001, S110
+                pass
+
         system_prompt = build_system_prompt(
             memory,
             voice_mode=bool(state.get("voice_mode", False)),
             recalled_context=recalled,
+            active_window_context=active_ctx,
         )
         assistant_turn = provider.complete(
             system_instruction=system_prompt,

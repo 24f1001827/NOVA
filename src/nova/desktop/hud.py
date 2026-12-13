@@ -128,6 +128,22 @@ class _AgentWorker(QThread):
                     )
         except Exception as exc:  # noqa: BLE001
             self.error_occurred.emit(f"{type(exc).__name__}: {exc}")
+            # Never fail silently when voice is enabled and the app is closed in the tray
+            if self.speak_reply and not self._cancelled.is_set():
+                try:
+                    self.status_changed.emit("speaking", "Speaking...")
+                    tts = self.tts_provider or build_tts_provider(self.engine.settings)
+                    player = self.player or BargeInAudioPlayer(
+                        output_device_query=self.engine.settings.audio_output_device
+                    )
+                    speak_text_pipelined(
+                        "Sorry, all my AI models are temporarily unavailable right now. Please try again in a moment.",
+                        tts=tts,
+                        player=player,
+                        interrupt_check=self._cancelled.is_set,
+                    )
+                except Exception:  # noqa: BLE001, S110
+                    pass
         finally:
             self.status_changed.emit("idle", "Ready")
 

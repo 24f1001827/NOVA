@@ -436,10 +436,13 @@ class _HandsFreeWakeWorker(QThread):
         recorder = MicrophoneRecorder(
             vad_threshold=self.engine.settings.vad_energy_threshold
         )
+        # Keep warm STT HTTP client alive across utterances (eliminates cold TLS handshakes)
+        cached_stt: object | None = None
+        cached_stt_key: tuple[str, str | None, str | None] | None = None
 
         while not self._stop_event.is_set():
             if self._paused_event.is_set():
-                time.sleep(0.06)
+                time.sleep(0.05)
                 continue
 
             # Keep wake phrase & timeout synced if user edited Settings live
@@ -462,15 +465,25 @@ class _HandsFreeWakeWorker(QThread):
                     cancel_check=lambda: self._stop_event.is_set() or self._paused_event.is_set(),
                     on_speech_start=lambda: self.status_changed.emit("listening", "Hearing you..."),
                     on_audio_level=self.audio_level.emit,
-                    silence_stop_seconds=1.0,
+                    silence_stop_seconds=0.85,
                     max_utterance_seconds=16.0,
                 )
                 self.audio_level.emit(0.0)
                 if not wav_bytes or self._stop_event.is_set() or self._paused_event.is_set():
                     continue
 
-                stt = build_stt_provider(self.engine.settings)
-                transcript = stt.transcribe(wav_bytes, language=self.engine.settings.stt_language)
+                stt_key = (
+                    self.engine.settings.stt_provider,
+                    self.engine.settings.groq_api_key,
+                    self.engine.settings.gemini_api_key,
+                )
+                if cached_stt is None or cached_stt_key != stt_key:
+                    cached_stt = build_stt_provider(self.engine.settings)
+                    cached_stt_key = stt_key
+
+                transcript = cached_stt.transcribe(  # type: ignore[attr-defined]
+                    wav_bytes, language=self.engine.settings.stt_language
+                )
                 if not transcript:
                     continue
 
@@ -533,6 +546,7 @@ class NovaDesktopApp(QMainWindow):
             on_audio_level=self._playback_audio_level.emit,
         )
         self._speak_responses = True
+        self._tts_provider: object | None = None
         self._agent_worker: _AgentWorker | None = None
         self._voice_worker: _VoiceCaptureWorker | None = None
         self._handsfree_worker: _HandsFreeWakeWorker | None = None
@@ -969,6 +983,37 @@ class NovaDesktopApp(QMainWindow):
         hdr.addWidget(undo_latest_btn)
         hdr.addWidget(refresh_btn)
         layout.addLayout(hdr)
+
+        # Live Diagnostics KPI Strip (8 observability metrics)
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(10)
+        self._kpi_labels: dict[str, QLabel] = {}
+        kpi_defs = [
+            ("completion", "COMPLETION RATE"),
+            ("latency", "AVG LATENCY"),
+            ("safety", "FAIL / ESCALATION"),
+            ("recovery", "RECOVERY RATE"),
+            ("tokens", "TOKENS & EST. COST"),
+        ]
+        for key, heading in kpi_defs:
+            card = QFrame()
+            card.setStyleSheet(
+                "QFrame { background-color: #11141d; border: 1px solid #1e2333; border-radius: 10px; }"
+            )
+            c_lay = QVBoxLayout(card)
+            c_lay.setContentsMargins(12, 9, 12, 9)
+            c_lay.setSpacing(2)
+            h_lbl = QLabel(heading)
+            h_lbl.setStyleSheet(
+                "border: none; font-size: 9px; font-weight: 700; letter-spacing: 0.9px; color: #71717a;"
+            )
+            v_lbl = QLabel("—")
+            v_lbl.setStyleSheet("border: none; font-size: 13px; font-weight: 600; color: #f4f4f5;")
+            c_lay.addWidget(h_lbl)
+            c_lay.addWidget(v_lbl)
+            kpi_row.addWidget(card, stretch=1)
+            self._kpi_labels[key] = v_lbl
+        layout.addLayout(kpi_row)
 
         undo_lbl = QLabel("PENDING REVERSIBLE ACTIONS")
         undo_lbl.setStyleSheet(
@@ -1617,6 +1662,13 @@ class NovaDesktopApp(QMainWindow):
         self._append_chat_block("system", err)
         self._set_handsfree_paused(False)
 
+    def _get_cached_tts(self) -> object:
+        if self._tts_provider is None:
+            from nova.voice.tts import build_tts_provider
+
+            self._tts_provider = build_tts_provider(self.engine.settings)
+        return self._tts_provider
+
     def _run_objective(self, objective: str) -> None:
         self._set_handsfree_paused(True)
         if self._agent_worker is not None and self._agent_worker.isRunning():
@@ -1634,6 +1686,7 @@ class NovaDesktopApp(QMainWindow):
             speak_reply=self._speak_responses,
             enable_voice_barge_in=barge_in_on,
             player=self.player,
+            tts_provider=self._get_cached_tts() if self._speak_responses else None,
         )
         self._agent_worker.status_changed.connect(self._set_state)
         self._agent_worker.finished_turn.connect(self._on_turn_finished)
@@ -1654,6 +1707,7 @@ class NovaDesktopApp(QMainWindow):
             speak_reply=self._speak_responses,
             enable_voice_barge_in=barge_in_on,
             player=self.player,
+            tts_provider=self._get_cached_tts() if self._speak_responses else None,
         )
         self._agent_worker.status_changed.connect(self._set_state)
         self._agent_worker.finished_turn.connect(self._on_turn_finished)
@@ -1762,6 +1816,21 @@ class NovaDesktopApp(QMainWindow):
         self._refresh_memory_view()
 
     def _refresh_activity_view(self) -> None:
+        if hasattr(self, "_kpi_labels"):
+            d = self.engine.audit.get_diagnostics_summary()
+            self._kpi_labels["completion"].setText(
+                f"{d['task_completion_rate']}% ({d['total_requests']} req)"
+            )
+            self._kpi_labels["latency"].setText(
+                f"{d['avg_task_latency_ms']:.0f}ms / {d['avg_tool_latency_ms']:.0f}ms"
+            )
+            self._kpi_labels["safety"].setText(
+                f"{d['failed_execution_rate']}% / {d['permission_escalation_rate']}%"
+            )
+            self._kpi_labels["recovery"].setText(f"{d['recovery_success_rate']}%")
+            tot_tok = d["total_input_tokens"] + d["total_output_tokens"]
+            self._kpi_labels["tokens"].setText(f"{tot_tok:,} tok (${d['estimated_cost_usd']:.4f})")
+
         pending = self.engine.undo.list_pending(limit=20)
         self.undo_table.setRowCount(len(pending))
         for r, u in enumerate(pending):
@@ -1837,6 +1906,7 @@ class NovaDesktopApp(QMainWindow):
             on_audio_level=self._playback_audio_level.emit,
         )
         self.mini_hud.player = self.player
+        self._tts_provider = None
         self.engine.reload_runtime_settings()
 
         self._show_floating_orb = orb_enabled

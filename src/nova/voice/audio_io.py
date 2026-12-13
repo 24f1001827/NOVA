@@ -191,6 +191,51 @@ class VoiceActivityDetector:
         return True
 
 
+_BLUETOOTH_OUTPUT_HINTS = (
+    "bluetooth",
+    "headphones",
+    "headset",
+    "earbuds",
+    "airpods",
+    "buds",
+    "duopods",
+    "wireless",
+    "hands-free",
+)
+
+
+def is_bluetooth_audio_device(device_name: str) -> bool:
+    """Detect Bluetooth output endpoints that need A2DP wake-up padding and HFP mic avoidance."""
+    low = (device_name or "").lower()
+    return any(hint in low for hint in _BLUETOOTH_OUTPUT_HINTS)
+
+
+def resolve_input_device() -> int | None:
+    """Select the best microphone, avoiding Bluetooth HFP mics that mute Windows A2DP stereo output."""
+    try:
+        import sounddevice as sd
+
+        default_in = sd.query_devices(kind="input")
+        default_name = str(default_in.get("name", ""))
+        if not is_bluetooth_audio_device(default_name):
+            return None  # Default laptop/USB mic is already safe for Bluetooth A2DP playback!
+
+        # Default mic is a Bluetooth Hands-Free AG mic; prefer built-in laptop mic so A2DP stays alive
+        devices = sd.query_devices()
+        for idx, dev in enumerate(devices):
+            if dev.get("max_input_channels", 0) <= 0:
+                continue
+            name = str(dev.get("name", ""))
+            low = name.lower()
+            if not is_bluetooth_audio_device(name) and any(
+                k in low for k in ("microphone array", "realtek", "internal", "mic")
+            ):
+                return idx
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 class MicrophoneRecorder:
     """Captures 16 kHz mono 16-bit PCM audio for Push-to-Talk and Hands-Free VAD modes."""
 
@@ -228,6 +273,7 @@ class MicrophoneRecorder:
         max_silent_frames = int((silence_stop_seconds * 1000) / self.FRAME_MS)
 
         with sd.InputStream(
+            device=resolve_input_device(),
             samplerate=self.SAMPLE_RATE,
             channels=1,
             dtype="int16",
@@ -330,6 +376,7 @@ class MicrophoneRecorder:
         speech_start = 0.0
 
         with sd.InputStream(
+            device=resolve_input_device(),
             samplerate=self.SAMPLE_RATE,
             channels=1,
             dtype="int16",
@@ -497,11 +544,12 @@ class BargeInAudioPlayer:
         if not wav_bytes:
             return True
 
-        clean_wav, duration_s = normalize_wav_for_playback(wav_bytes, lead_in_ms=lead_in_ms)
+        dev_index, dev_name, target_sr = resolve_output_device(self.output_device_query)
+        effective_lead_in = max(lead_in_ms, 260) if is_bluetooth_audio_device(dev_name) else lead_in_ms
+
+        clean_wav, duration_s = normalize_wav_for_playback(wav_bytes, lead_in_ms=effective_lead_in)
         if not clean_wav or duration_s <= 0.0:
             return True
-
-        dev_index, _, target_sr = resolve_output_device(self.output_device_query)
 
         # Use Windows native WinMM/WASAPI PlaySound when using default OS output (no device override)
         if sys.platform == "win32" and dev_index is None and not self.output_device_query:
@@ -695,6 +743,7 @@ class VoiceBargeInWatcher:
                         self._on_barge_in()
 
             self._stream = sd.InputStream(
+                device=resolve_input_device(),
                 samplerate=self.SAMPLE_RATE,
                 channels=1,
                 dtype="int16",

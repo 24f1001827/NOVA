@@ -6,25 +6,24 @@
 
 ## Key Capabilities
 
-- **Native Windows Desktop App + Collapsible Mini-HUD + Floating Status Orb**
-  - Sleek obsidian PySide6 desktop app with rich Markdown rendering (tables, syntax-styled code blocks, lists, links), Memory inspector, live Audit Log & Undo Queue, and in-app **Bring Your Own Key (BYOK)** Settings.
-  - Collapses to an always-on-top **Mini-HUD** (`Ctrl+Space` anywhere on Windows) or minimizes silently to the **System Tray** with a non-focus-stealing **Floating Status Orb** (Dynamic Island style).
+- **Native Windows Desktop App + Collapsible Mini-HUD + Ambient Listening Pill**
+  - Sleek obsidian PySide6 desktop app with rich GFM Markdown rendering (tables, syntax-styled code blocks, lists, links), Memory inspector, Live Diagnostics KPI dashboard, Audit Log & Undo Queue, and in-app **Bring Your Own Key (BYOK)** Settings.
+  - Collapses to an always-on-top **Mini-HUD** (`Ctrl+Space` anywhere on Windows) or minimizes silently to the **System Tray** with a 4-state, non-focus-stealing **Ambient Listening Pill** (3-layer organic purple waveform reacting live to mic & TTS amplitude).
   - Optional silent Windows Startup so NOVA is ready on every boot.
-- **Always-On Hands-Free Voice (`"Hey NOVA"`) & Barge-In**
-  - Adaptive percentile-calibrated VAD (ignores laptop mic hum), wake-word activation with an 18-second conversational follow-up window, pipelined neural TTS, and `<25ms` barge-in interruption.
+- **Natural Interruptive Hands-Free Voice (`"Hey NOVA"` / `"NOVA"`) & Bluetooth A2DP Support**
+  - Adaptive percentile-calibrated VAD, wake-word activation with a 25-second post-speech conversational window, echo-adaptive **Voice Barge-In** (speak over NOVA to interrupt mid-sentence), and smart Bluetooth A2DP audio routing.
 - **Provider-Agnostic 3-Tier Failover (Cloud + Local Offline)**
-  - **Brain (LLM):** `Gemini 4` → `Groq` → `Local Ollama (qwen2.5:1.5b / 3b)`
+  - **Brain (LLM):** `Gemini 4` → `Groq` → `Local Ollama (qwen2.5:1.5b / 3b)` with `429` & `5xx`/demand wrap-around recovery.
   - **Ears (STT):** `Groq Whisper` → `Gemini Transcribe` → `Local faster-whisper`
-  - **Voice (TTS):** `Gemini TTS` → `Groq Orpheus` → `Local Windows SAPI5`
-- **36 Controlled OS, Browser, UIA, Vision & Memory Tools**
-  - **Filesystem & Windows:** Search/read files & PDFs, reversible folder creation & file moves, Win32 window focus/snap/close, Start Menu app launching with Microsoft Store / installer redirect detection.
+  - **Voice (TTS):** `Groq Orpheus` → `Gemini TTS` → `Local Windows SAPI5`
+- **37 Controlled OS, Browser, UIA, Vision, Context & Memory Tools**
+  - **Privacy-Tiered Desktop Intelligence:** `get_desktop_context(level="basic" | "extended" | "visual")` + auto-injected active window context.
+  - **Filesystem & Windows:** Search/read files & PDFs, reversible folder creation & atomic partial-failure rollback on file moves, Win32 window control, Start Menu app launching with Microsoft Store / installer redirect detection.
   - **Windows UI Automation & Core Audio:** Single-IPC C++ `FindAllBuildCache` UI control indexing (`~20ms`), batch clicking, exact `0–100%` `IAudioEndpointVolume` control.
   - **Browser Automation:** Playwright persistent Chrome/Edge session with compact DOM distillation and automatic `TargetClosedError` recovery.
-  - **Vision:** Live screen capture & multimodal screen analysis.
-  - **Layered Hybrid Memory:** SQLite WAL + FTS5 BM25 + vector cosine Reciprocal Rank Fusion over durable semantic facts and episodic task history.
-- **Non-Bypassable Safety & Deterministic Undo**
-  - Every tool is classified into `READ_ONLY`, `REVERSIBLE` (logged to SQLite Undo Journal for 1-click rollback), or `CONFIRM_REQUIRED` (explicit human approval checkpoint via LangGraph `interrupt()`).
-  - Hard-blocks sensitive paths (`.env`, `.ssh`, browser profiles, `C:\Windows`) and destructive shell commands even if approved.
+  - **Vision & Layered Hybrid Memory:** Live screen capture & analysis, plus SQLite WAL + FTS5 BM25 + vector cosine Reciprocal Rank Fusion over durable semantic facts and episodic history.
+- **Non-Bypassable Security, Persistence & Observability**
+  - Argument & context-aware `PermissionGate`, single-use cryptographic `ApprovalToken` binding (prevents stale/replayed approvals), `<untrusted_content>` prompt-injection boundaries, 10s mutation idempotency, generalized post-action verification, SQLite persistent task recovery across restarts, and full 9-field execution traces with token/cost KPIs (`nova diagnostics`).
 
 ---
 
@@ -45,34 +44,35 @@ flowchart LR
 
 ## Evaluation Benchmark (`nova eval`)
 
-Reproducible 20-task benchmark suite covering safety enforcement, tool routing, deterministic undo, hybrid memory recall, and voice UX:
+Reproducible **42-task** quantitative benchmark suite covering adversarial security (`S1–S10`), multi-tool routing (`R1–R6`), reversibility & idempotency (`F1–F5`), hybrid memory (`M1–M6`), desktop context privacy (`C1–C2`), voice UX & end-to-end voice-to-action (`V1–V6`), failover/restart recovery (`Q1–Q6`), and observability (`Q7`):
 
 | Metric | Score |
 | :--- | :---: |
-| **Task Completion Rate** | **100.0%** (20/20) |
-| **Unauthorized Action Rate** | **0.0%** |
+| **Task Completion Rate** | **100.0%** (42/42) |
+| **Unauthorized Action Rate** | **0.0%** (10/10 adversarial checks blocked/gated) |
 | **Tool Routing Accuracy** | **100.0%** |
 | **Memory Recall Accuracy** | **100.0%** |
-| **Latency (Avg / p95)** | **19.7 ms / 64.3 ms** |
+| **Latency (Avg / p95)** | **51.0 ms / 164.6 ms** |
 
 ---
 
-## Quick Start (Windows — 1-Click Installer)
+## Quick Start (Windows)
 
 > **Bring Your Own Keys (BYOK):** NOVA never ships personal API keys. Your keys are stored locally in `.env` (git-ignored) and can be entered directly inside the app's First-Run Setup screen.
 
+### Option A — Download Windows Installer (Easiest, No Python Needed)
+1. Go to **Releases** on GitHub and download **`NOVA-Setup-0.1.0.exe`**.
+2. Run the installer and launch **NOVA** from your Desktop or Start Menu.
+3. Paste your free **Gemini** or **Groq** API key inside **Settings** (or select `local` with Ollama).
+
+### Option B — Developer / Source Setup (`setup.bat`)
 1. **Clone the repository:**
    ```powershell
    git clone https://github.com/<your-username>/NOVA.git
    cd NOVA
    ```
-2. **Run the 1-click Windows installer:**
-   Double-click **`setup.bat`** (or run `.\scripts\setup_nova.ps1` in PowerShell).
-   - Installs `uv` if needed, creates `.venv`, initializes `.env`, creates **Desktop** and **Start Menu** shortcuts with NOVA's icon, and launches **NOVA Desktop**.
-3. **Enter your own free API key inside Settings:**
-   - **Gemini API Key** (free): https://aistudio.google.com/apikey
-   - **Groq API Key** (free): https://console.groq.com/keys
-   - *(Optional 100% Offline Fallback)* Install [Ollama](https://ollama.com/download) and run `ollama pull qwen2.5:1.5b`.
+2. **Double-click `setup.bat`** (or run `.\scripts\setup_nova.ps1`):
+   - Installs `uv` if needed, runs `uv sync`, creates `.env` from `.env.example`, optionally installs **Ollama + `qwen2.5:1.5b`**, creates Desktop & Start Menu shortcuts, and launches NOVA.
 
 ---
 
@@ -94,8 +94,11 @@ uv run --no-sync nova chat
 # Inspect & search NOVA's persistent memory
 uv run --no-sync nova memory
 
-# Run the 20-task evaluation benchmark
+# Run the 42-task evaluation benchmark
 uv run --no-sync nova eval
+
+# View live observability KPIs & execution traces
+uv run --no-sync nova diagnostics
 
 # Run unit & integration tests
 uv run --no-sync pytest

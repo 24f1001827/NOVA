@@ -8,6 +8,7 @@ from nova.memory.preferences import StructuredMemoryStore
 from nova.memory.semantic import HybridMemoryEngine
 from nova.security.undo import UndoManager
 from nova.tools.browser import register_browser_tools
+from nova.tools.desktop_context import register_desktop_context_tools
 from nova.tools.desktop_ui import register_desktop_ui_tools
 from nova.tools.filesystem import register_filesystem_tools
 from nova.tools.memory_tools import register_memory_and_undo_tools
@@ -35,6 +36,7 @@ def build_default_registry(
         profile_dir=cfg.resolved_data_dir / "browser_profile",
     )
     register_vision_tools(registry, settings=cfg)
+    register_desktop_context_tools(registry, settings=cfg)
     register_memory_and_undo_tools(
         registry,
         memory=memory,

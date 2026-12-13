@@ -33,6 +33,9 @@ class ConversationTurn(BaseModel):
     tool_results: list[ToolCallResultItem] = Field(default_factory=list)
     # Preserves raw Gemini Interactions API steps (including cryptographic thought signatures)
     gemini_raw_steps: list[dict[str, Any]] = Field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    failover_used: bool = False
 
 
 class AgentEvent(BaseModel):

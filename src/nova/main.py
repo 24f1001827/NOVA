@@ -710,5 +710,54 @@ def run_eval() -> None:
     )
 
 
+@app.command()
+def diagnostics() -> None:
+    """Display NOVA's live observability KPIs, recent request traces, and recoverable tasks."""
+    settings = load_settings()
+    engine = NovaEngine(settings)
+    d = engine.audit.get_diagnostics_summary()
+    traces = engine.audit.list_recent_traces(limit=10)
+    recoverable = engine.list_recoverable_tasks(limit=5)
+
+    console.print(
+        Panel(
+            f"[bold]Requests Logged:[/bold] {d['total_requests']}  |  "
+            f"[bold]Tool Calls:[/bold] {d['total_tool_calls']}\n"
+            f"[bold]Task Completion Rate:[/bold] [green]{d['task_completion_rate']}%[/green]  |  "
+            f"[bold]Failed Tool Rate:[/bold] {d['failed_execution_rate']}%\n"
+            f"[bold]Permission Escalation Rate:[/bold] {d['permission_escalation_rate']}%  |  "
+            f"[bold]Recovery Success Rate:[/bold] [cyan]{d['recovery_success_rate']}%[/cyan]\n"
+            f"[bold]Avg End-to-End Latency:[/bold] {d['avg_task_latency_ms']} ms  |  "
+            f"[bold]Avg Tool Latency:[/bold] {d['avg_tool_latency_ms']} ms\n"
+            f"[bold]Tokens (In / Out):[/bold] {d['total_input_tokens']:,} / {d['total_output_tokens']:,}  |  "
+            f"[bold]Est. Cost:[/bold] ${d['estimated_cost_usd']:.5f}\n"
+            f"[bold]Recoverable Interrupted Tasks:[/bold] {len(recoverable)}",
+            title="[bold cyan]NOVA Live Observability Diagnostics[/bold cyan]",
+            border_style="cyan",
+        )
+    )
+    if traces:
+        tbl = Table(title="Recent Execution Traces")
+        tbl.add_column("Request ID", style="dim")
+        tbl.add_column("Intent", max_width=36)
+        tbl.add_column("Provider", style="cyan")
+        tbl.add_column("Tools")
+        tbl.add_column("Verify")
+        tbl.add_column("Tokens", justify="right")
+        tbl.add_column("Latency", justify="right")
+        for tr in traces:
+            toks = f"{tr['input_tokens']}/{tr['output_tokens']}"
+            tbl.add_row(
+                tr["request_id"],
+                tr["user_intent"][:36],
+                tr["provider_used"][:24],
+                ", ".join(tr["tools_called"][:3]) or "chat",
+                tr["verification_status"],
+                toks,
+                f"{tr['total_latency_ms']} ms",
+            )
+        console.print(tbl)
+
+
 if __name__ == "__main__":
     app()

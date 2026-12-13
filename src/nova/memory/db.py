@@ -102,10 +102,46 @@ CREATE TRIGGER IF NOT EXISTS semantic_facts_ad AFTER DELETE ON semantic_facts BE
     VALUES ('delete', old.id, old.category, old.topic, old.fact);
 END;
 
+CREATE TABLE IF NOT EXISTS request_traces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    user_intent TEXT NOT NULL,
+    plan_summary TEXT NOT NULL DEFAULT '',
+    provider_used TEXT NOT NULL DEFAULT '',
+    tools_called_json TEXT NOT NULL DEFAULT '[]',
+    permission_decisions_json TEXT NOT NULL DEFAULT '[]',
+    permission_escalations INTEGER NOT NULL DEFAULT 0,
+    verification_status TEXT NOT NULL DEFAULT 'not_applicable',
+    recovery_attempted INTEGER NOT NULL DEFAULT 0,
+    recovery_succeeded INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL,
+    total_latency_ms REAL NOT NULL DEFAULT 0.0
+);
+
+CREATE TABLE IF NOT EXISTS persistent_tasks (
+    task_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    user_objective TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'in_progress',
+    plan_summary TEXT NOT NULL DEFAULT '',
+    steps_completed_json TEXT NOT NULL DEFAULT '[]',
+    pending_approval_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_log(session_id);
 CREATE INDEX IF NOT EXISTS idx_undo_active ON undo_journal(undone_at);
 CREATE INDEX IF NOT EXISTS idx_episodes_ts ON episodes(timestamp);
 CREATE INDEX IF NOT EXISTS idx_facts_topic ON semantic_facts(topic);
+CREATE INDEX IF NOT EXISTS idx_traces_ts ON request_traces(timestamp);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON persistent_tasks(status);
 """
 
 
@@ -127,6 +163,24 @@ class NovaDatabase:
     def _init_schema(self) -> None:
         with self.connection() as conn:
             conn.executescript(_SCHEMA_SQL)
+            # Safe forward migration for existing request_traces tables
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(request_traces)").fetchall()
+            }
+            migrations = {
+                "plan_summary": "TEXT NOT NULL DEFAULT ''",
+                "permission_decisions_json": "TEXT NOT NULL DEFAULT '[]'",
+                "verification_status": "TEXT NOT NULL DEFAULT 'not_applicable'",
+                "recovery_attempted": "INTEGER NOT NULL DEFAULT 0",
+                "recovery_succeeded": "INTEGER NOT NULL DEFAULT 0",
+                "input_tokens": "INTEGER NOT NULL DEFAULT 0",
+                "output_tokens": "INTEGER NOT NULL DEFAULT 0",
+                "estimated_cost_usd": "REAL NOT NULL DEFAULT 0.0",
+            }
+            for col, col_def in migrations.items():
+                if col not in existing_cols:
+                    conn.execute(f"ALTER TABLE request_traces ADD COLUMN {col} {col_def}")
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:

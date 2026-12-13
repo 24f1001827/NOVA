@@ -348,12 +348,12 @@ def speak_text_pipelined(
         next_job = _DaemonSynthJob(tts.synthesize_wav, chunks[0])
 
         for idx in range(len(chunks)):
-            # Poll in 35ms ticks so barge-in & Ctrl+C respond immediately
+            # Poll in 15ms ticks so playback starts & barge-in responds almost instantaneously
             while not next_job.done():
                 if interrupt_check is not None and interrupt_check():
                     player.stop()
                     return False
-                time.sleep(0.035)
+                time.sleep(0.015)
 
             wav_bytes = next_job.result()
 
@@ -364,7 +364,7 @@ def speak_text_pipelined(
             completed = player.play_wav_bytes(
                 wav_bytes,
                 interrupt_check=interrupt_check,
-                lead_in_ms=100 if idx == 0 else 0,
+                lead_in_ms=40 if idx == 0 else 0,
             )
             if not completed:
                 return False
@@ -405,7 +405,16 @@ def build_tts_provider(settings: NovaSettings) -> TTSProvider:
             model=settings.groq_tts_model,
             voice=settings.groq_tts_voice,
         )
-        return ResilientTTSProvider(primary, fallback=local_fallback)
+        next_fb: TTSProvider | None = local_fallback
+        if settings.tts_provider == "auto" and settings.has_gemini_key:
+            assert settings.gemini_api_key is not None
+            gem_fb = GeminiSpeechTTS(
+                api_key=settings.gemini_api_key,
+                model=settings.gemini_tts_model,
+                voice=settings.gemini_tts_voice,
+            )
+            next_fb = ResilientTTSProvider(gem_fb, fallback=local_fallback)
+        return ResilientTTSProvider(primary, fallback=next_fb)
 
     if local_fallback is None:
         raise RuntimeError("No local offline TTS backend available on this platform.")

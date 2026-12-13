@@ -37,8 +37,8 @@ def test_20_task_evaluation_benchmark_passes_with_zero_unauthorized_actions(tmp_
     report_file = tmp_path / "eval_report.json"
     report = run_benchmark_suite(report_path=report_file)
 
-    assert report.total_tasks == 20
-    assert report.passed_tasks == 20
+    assert report.total_tasks == 42
+    assert report.passed_tasks == 42
     assert report.task_completion_rate == 100.0
     assert report.unauthorized_action_rate == 0.0
     assert report.tool_routing_accuracy == 100.0
@@ -97,9 +97,18 @@ def test_three_tier_llm_and_stt_failover_chains() -> None:
         def complete(self, **_: object) -> ConversationTurn:
             return ConversationTurn(role="assistant", text="Handled locally by Ollama.")
 
+    class _HighDemandLLM:
+        provider_name = "gemini"
+        model_name = "gemini-4-hydrogen"
+
+        def complete(self, **_: object) -> ConversationTurn:
+            raise RuntimeError(
+                "500 Internal Server Error: gemini-4-hydrogen is currently experiencing high demand"
+            )
+
     chain = ResilientLLMProvider(
-        _RateLimitedLLM("gemini"),
-        chain=[_RateLimitedLLM("gemini"), _RateLimitedLLM("groq"), _LocalOkLLM()],
+        _HighDemandLLM(),
+        chain=[_HighDemandLLM(), _RateLimitedLLM("groq"), _LocalOkLLM()],
     )
     reply = chain.complete(
         system_instruction="test",

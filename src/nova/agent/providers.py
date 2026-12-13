@@ -160,13 +160,62 @@ class GeminiInteractionsProvider:
             str(output_text) if output_text is not None else "\n".join(text_parts)
         ).strip()
 
+        usage = getattr(interaction, "usage", None)
+        in_tok = int(
+            getattr(usage, "total_input_tokens", 0)
+            or getattr(usage, "input_tokens", 0)
+            or 0
+        )
+        out_tok = int(
+            getattr(usage, "total_output_tokens", 0)
+            or getattr(usage, "output_tokens", 0)
+            or 0
+        )
+
         return ConversationTurn(
             role="assistant",
             text=final_text,
             thought_summary=" ".join(thoughts).strip(),
             tool_calls=tool_calls,
             gemini_raw_steps=raw_steps,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
         )
+
+
+_FAST_CHAT_GREETINGS = {
+    "hi",
+    "hey",
+    "hello",
+    "yo",
+    "sup",
+    "hola",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "how are you",
+    "how are you doing",
+    "what's up",
+    "whats up",
+    "thanks",
+    "thank you",
+    "ok",
+    "okay",
+    "cool",
+    "nice",
+    "bye",
+    "goodbye",
+}
+
+
+def _is_fast_conversational_turn(text: str, used_tools: set[str]) -> bool:
+    """Detect simple greetings/acknowledgments that need zero tool schemas for ~250ms replies."""
+    if used_tools:
+        return False
+    cleaned = " ".join(
+        ch for ch in (text or "").lower().replace("?", "").replace("!", "").replace(".", "").split()
+    )
+    return cleaned in _FAST_CHAT_GREETINGS
 
 
 class GroqProvider:
@@ -256,20 +305,27 @@ class GroqProvider:
             if t.role == "assistant"
             for tc in t.tool_calls
         }
-        categories = registry.select_categories_for_query(
-            latest_user_text,
-            already_used_tools=used_tools,
-        )
-        active_tools = registry.groq_tools(categories=categories)
+        fast_chat = _is_fast_conversational_turn(latest_user_text, used_tools)
+        if fast_chat:
+            active_tools = None
+        else:
+            categories = registry.select_categories_for_query(
+                latest_user_text,
+                already_used_tools=used_tools,
+            )
+            active_tools = registry.groq_tools(categories=categories)
         messages = self._to_groq_messages(system_instruction, history)
 
+        create_kwargs: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": messages,
+        }
+        if active_tools:
+            create_kwargs["tools"] = active_tools
+            create_kwargs["tool_choice"] = "auto"
+
         try:
-            response = self._client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                tools=active_tools,
-                tool_choice="auto",
-            )
+            response = self._client.chat.completions.create(**create_kwargs)
         except APIStatusError as exc:
             err_txt = str(exc)
             if getattr(exc, "status_code", None) == 413 or "rate_limit_exceeded" in err_txt:
@@ -315,10 +371,15 @@ class GroqProvider:
                     arguments=parsed_args,
                 )
             )
+        usage = getattr(response, "usage", None)
+        in_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+        out_tok = int(getattr(usage, "completion_tokens", 0) or 0)
         return ConversationTurn(
             role="assistant",
             text=(choice_msg.content or "").strip(),
             tool_calls=tool_calls,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
         )
 
 
@@ -413,10 +474,13 @@ class OllamaProvider:
                     arguments=parsed_args,
                 )
             )
+        usage = data.get("usage") or {}
         return ConversationTurn(
             role="assistant",
             text=str(choice_msg.get("content") or "").strip(),
             tool_calls=tool_calls,
+            input_tokens=int(usage.get("prompt_tokens", 0) or 0),
+            output_tokens=int(usage.get("completion_tokens", 0) or 0),
         )
 
 
@@ -425,13 +489,27 @@ _FAILOVER_ERROR_MARKERS = (
     "413",
     "403",
     "404",
+    "500",
+    "502",
+    "503",
+    "504",
     "RESOURCE_EXHAUSTED",
+    "UNAVAILABLE",
+    "INTERNAL",
+    "OVERLOADED",
+    "high demand",
+    "overloaded",
+    "Internal Server Error",
+    "Service Unavailable",
     "rate_limit",
     "NOT_FOUND",
     "Timeout",
     "timed out",
     "ConnectionError",
     "ConnectError",
+    "APIConnectionError",
+    "APIStatusError",
+    "ServerError",
 )
 
 
@@ -461,11 +539,14 @@ class ResilientLLMProvider:
         registry: ToolRegistry,
     ) -> ConversationTurn:
         first_err: Exception | None = None
-        for idx in range(self._active_idx, len(self._chain)):
+        # Try from active provider through the rest of the chain; if active was already a fallback
+        # and IT fails, wrap around to try earlier providers too in case they recovered!
+        order = list(range(self._active_idx, len(self._chain))) + list(range(self._active_idx))
+        for idx in order:
             candidate = self._chain[idx]
             # Skip unreachable local Ollama fallback so we don't mask the real cloud error
             if (
-                idx > self._active_idx
+                idx != self._active_idx
                 and isinstance(candidate, OllamaProvider)
                 and not candidate.is_available()
             ):
@@ -480,12 +561,16 @@ class ResilientLLMProvider:
                     self._active_idx = idx
                     self.provider_name = f"{candidate.provider_name} (fallback)"
                     self.model_name = candidate.model_name
+                    turn.failover_used = True
                 return turn
             except Exception as exc:
                 if first_err is None:
                     first_err = exc
-                err_txt = str(exc)
-                if not any(code in err_txt for code in _FAILOVER_ERROR_MARKERS):
+                err_txt = f"{type(exc).__name__}: {exc}".lower()
+                should_failover = any(
+                    marker.lower() in err_txt for marker in _FAILOVER_ERROR_MARKERS
+                )
+                if not should_failover:
                     raise
         assert first_err is not None
         raise first_err

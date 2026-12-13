@@ -20,7 +20,8 @@ def test_default_registry_loads_all_33_phase3_tools(tmp_path: Path) -> None:
     engine = NovaEngine(settings)
 
     tool_names = {spec.name for spec in engine.registry.list_tools()}
-    assert len(tool_names) == 36
+    assert len(tool_names) == 37
+    assert "get_desktop_context" in tool_names
 
     # Verify Phase 3 & 4 browser, UIA, vision, and semantic memory tools are present
     expected_new = {
@@ -41,8 +42,8 @@ def test_default_registry_loads_all_33_phase3_tools(tmp_path: Path) -> None:
         "forget_memory",
     }
     assert expected_new.issubset(tool_names)
-    assert len(engine.registry.gemini_tools()) == 36
-    assert len(engine.registry.groq_tools()) == 36
+    assert len(engine.registry.gemini_tools()) == 37
+    assert len(engine.registry.groq_tools()) == 37
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows post-launch classification test")

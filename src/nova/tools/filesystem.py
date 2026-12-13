@@ -299,10 +299,23 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
             validated_pairs.append((src, dst))
 
         completed: list[dict[str, str]] = []
-        for src, dst in validated_pairs:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(dst))
-            completed.append({"from": str(src), "to": str(dst)})
+        try:
+            for src, dst in validated_pairs:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                completed.append({"from": str(src), "to": str(dst)})
+        except Exception as exc:
+            # Atomic partial-failure recovery: roll back every move completed before the error
+            rolled_back = 0
+            for item in reversed(completed):
+                try:
+                    shutil.move(item["to"], item["from"])
+                    rolled_back += 1
+                except OSError:
+                    pass
+            raise OSError(
+                f"Partial move failure ({exc}); automatically rolled back {rolled_back} completed move(s)."
+            ) from exc
 
         return ToolResultWithUndo(
             data={"moved_count": len(completed), "moves": completed},

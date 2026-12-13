@@ -378,7 +378,7 @@ def register_browser_tools(registry: ToolRegistry, *, profile_dir: Path) -> Brow
         """
         return manager.open_url(url)
 
-    @registry.tool(risk=RiskTier.REVERSIBLE, category="browser")
+    @registry.tool(risk=RiskTier.READ_ONLY, category="browser")
     def browser_search_web(query: str) -> dict[str, Any]:
         """Open a live web search in the browser and extract headings, results, and links.
 
