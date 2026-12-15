@@ -2,7 +2,7 @@
 ; Compile with: iscc scripts\nova_installer.iss (after running scripts\build_exe.py)
 
 #define MyAppName "NOVA"
-#define MyAppVersion "0.1.1"
+#define MyAppVersion "0.1.2"
 #define MyAppPublisher "Ashmit Ghose"
 #define MyAppExeName "NOVA.exe"
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nova-agent"
-version = "0.1.0"
+version = "0.1.2"
 description = "NOVA — Neural Operating & Virtual Assistant: Voice-first hybrid AI computer agent for Windows"
 readme = "README.md"
 requires-python = ">=3.11"
