@@ -272,6 +272,46 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
         )
 
     @registry.tool(risk=RiskTier.REVERSIBLE, category="filesystem")
+    def write_text_file(
+        path: str,
+        content: str,
+        overwrite: bool = False,
+    ) -> ToolResultWithUndo:
+        """Create or update a plain-text, markdown, JSON, or note file with deterministic undo.
+
+        Args:
+            path: Target file path (supports 'Desktop/notes.md', 'Documents/todo.txt', or full path).
+            content: Text content to write into the file.
+            overwrite: Set True to overwrite an existing file (previous contents are saved for undo).
+        """
+        target = resolve_user_path(path)
+        existed = target.exists()
+        if existed and not overwrite:
+            raise FileExistsError(
+                f"File '{target}' already exists. Pass overwrite=True to replace it."
+            )
+        previous_content = target.read_text(encoding="utf-8", errors="replace") if existed else ""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return ToolResultWithUndo(
+            data={
+                "path": str(target),
+                "bytes_written": len(content.encode("utf-8")),
+                "overwritten": existed,
+                "verification_status": "passed" if target.is_file() else "failed",
+            },
+            undo=UndoRecord(
+                action_type="file_write",
+                summary=f"{'Updated' if existed else 'Created'} file '{target.name}'",
+                payload={
+                    "path": str(target),
+                    "existed": existed,
+                    "previous_content": previous_content[:50000],
+                },
+            ),
+        )
+
+    @registry.tool(risk=RiskTier.REVERSIBLE, category="filesystem")
     def move_or_rename_files(moves: list[dict[str, str]]) -> ToolResultWithUndo:
         """Move or rename one or more files/folders safely without overwriting existing files.
 
@@ -282,6 +322,7 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
             raise ValueError("Provide at least one {'source': ..., 'destination': ...} entry.")
 
         validated_pairs: list[tuple[Path, Path]] = []
+        seen_destinations: set[Path] = set()
         for entry in moves:
             if "source" not in entry or "destination" not in entry:
                 raise ValueError("Each move item must specify 'source' and 'destination'.")
@@ -296,6 +337,12 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
                 raise FileExistsError(
                     f"Destination '{dst}' already exists. Refusing to overwrite."
                 )
+            resolved_dst = dst.resolve()
+            if resolved_dst in seen_destinations:
+                raise FileExistsError(
+                    f"Duplicate destination '{dst}' within the same batch. Refusing to overwrite."
+                )
+            seen_destinations.add(resolved_dst)
             validated_pairs.append((src, dst))
 
         completed: list[dict[str, str]] = []

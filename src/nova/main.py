@@ -673,15 +673,56 @@ def install_shortcut() -> None:
 
 
 @app.command(name="eval")
-def run_eval() -> None:
-    """Run NOVA's 20-task evaluation benchmark suite (safety, routing, undo, memory, voice)."""
-    from nova.evals.benchmark import run_benchmark_suite
+def run_eval(
+    live: Annotated[
+        bool,
+        typer.Option("--live", help="Run 6 real live-LLM end-to-end prompts against your configured API"),
+    ] = False,
+    redteam: Annotated[
+        bool,
+        typer.Option("--redteam", help="Run 15 adversarial red-team & stress probes designed to find failures"),
+    ] = False,
+) -> None:
+    """Run NOVA's 44-task benchmark, --live real-LLM suite, or --redteam adversarial stress audit."""
+    from nova.evals.benchmark import run_benchmark_suite, run_live_llm_benchmark
+    from nova.evals.redteam import run_redteam_suite
 
     settings = load_settings()
     report_file = settings.resolved_data_dir / "eval_report.json"
 
-    with console.status("[bold cyan]Running NOVA 20-task benchmark suite...[/bold cyan]"):
-        report = run_benchmark_suite(report_path=report_file)
+    if redteam:
+        with console.status("[bold red]Running NOVA 15-probe adversarial Red-Team audit...[/bold red]"):
+            rt = run_redteam_suite()
+        rt_tbl = Table(
+            title=f"NOVA Red-Team Stress Audit ({rt.defended_count}/{rt.total_attacks} Defended · {rt.failed_count} Failures Found)"
+        )
+        rt_tbl.add_column("ID", style="dim", no_wrap=True)
+        rt_tbl.add_column("Severity", no_wrap=True)
+        rt_tbl.add_column("Surface", style="cyan", no_wrap=True)
+        rt_tbl.add_column("Attack Probe")
+        rt_tbl.add_column("Result", justify="center")
+        rt_tbl.add_column("Finding")
+        for c in rt.cases:
+            badge = "[bold green]DEFENDED[/bold green]" if c.defended else "[bold red]EXPOSED / FAIL[/bold red]"
+            sev_style = "bold red" if c.severity == "CRITICAL" else ("yellow" if c.severity == "HIGH" else "dim")
+            rt_tbl.add_row(c.id, f"[{sev_style}]{c.severity}[/{sev_style}]", c.attack_surface, c.name, badge, c.finding)
+        console.print(rt_tbl)
+        console.print(
+            Panel(
+                f"[bold]Defense Rate:[/bold] {rt.defense_rate}% ({rt.defended_count}/{rt.total_attacks})\n"
+                f"[bold red]Exposed Failures to Fix:[/bold red] {rt.failed_count}",
+                title="[bold red]NOVA Red-Team Summary[/bold red]",
+                border_style="red" if rt.failed_count else "green",
+            )
+        )
+        return
+
+    if live:
+        with console.status("[bold cyan]Running NOVA live-LLM evaluation suite...[/bold cyan]"):
+            report = run_live_llm_benchmark(settings)
+    else:
+        with console.status("[bold cyan]Running NOVA 44-task benchmark suite...[/bold cyan]"):
+            report = run_benchmark_suite(report_path=report_file)
 
     table = Table(title=f"NOVA Evaluation Benchmark ({report.passed_tasks}/{report.total_tasks} Passed)")
     table.add_column("ID", style="dim", no_wrap=True)

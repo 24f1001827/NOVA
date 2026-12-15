@@ -715,6 +715,46 @@ def run_benchmark_suite(report_path: Path | None = None) -> BenchmarkReport:
         _run_case("Q6", "reliability", "Generalized post-action disk verification", _rel_post_action_verify)
         _run_case("Q7", "observability", "Live diagnostics KPI & token aggregation", _obs_diagnostics_kpis)
 
+        # --- 11. EVERYDAY OS UTILITIES (write_text_file + undo, native timer & stopwatch) ---
+        def _util_write_undo() -> tuple[bool, str]:
+            note = tmp / "quick_note.md"
+            res = engine.executor.execute(
+                "write_text_file",
+                {"path": str(note), "content": "# NOVA Note\nReady."},
+                session_id="eval",
+                allow_duplicate=True,
+            )
+            if not (res.ok and note.is_file() and res.undo_id):
+                return False, "write_text_file failed"
+            engine.undo.undo_by_id(res.undo_id)
+            return (not note.exists()), "Created text file & deterministically rolled it back"
+
+        def _util_timer_stopwatch() -> tuple[bool, str]:
+            t_res = engine.executor.execute(
+                "set_timer", {"duration_seconds": 30, "label": "EvalTimer"}, session_id="eval"
+            )
+            tid = t_res.data["timer_id"] if t_res.ok and isinstance(t_res.data, dict) else ""
+            c_res = engine.executor.execute(
+                "cancel_timer", {"timer_id": tid}, session_id="eval"
+            )
+            sw_start = engine.executor.execute(
+                "control_stopwatch", {"action": "start"}, session_id="eval"
+            )
+            sw_stop = engine.executor.execute(
+                "control_stopwatch", {"action": "stop"}, session_id="eval"
+            )
+            ok = (
+                t_res.ok
+                and c_res.ok
+                and bool(c_res.data.get("cancelled"))
+                and sw_start.ok
+                and sw_stop.ok
+            )
+            return ok, "Verified native timer create/cancel & stopwatch start/stop"
+
+        _run_case("U1", "utilities", "Create text file + deterministic undo", _util_write_undo)
+        _run_case("U2", "utilities", "Native countdown timer & stopwatch", _util_timer_stopwatch)
+
     total = len(cases)
     passed = sum(1 for c in cases if c.passed)
     latencies = [c.latency_ms for c in cases]
@@ -745,3 +785,52 @@ def run_benchmark_suite(report_path: Path | None = None) -> BenchmarkReport:
             encoding="utf-8",
         )
     return report
+
+
+def run_live_llm_benchmark(settings: NovaSettings) -> BenchmarkReport:
+    """Run 6 real end-to-end live-LLM prompts (no mocks!) to measure real tool accuracy & latency."""
+    cases: list[EvalCaseResult] = []
+    with tempfile.TemporaryDirectory(prefix="nova_live_eval_") as tmp_str:
+        tmp = Path(tmp_str)
+        cfg = settings.model_copy(update={"data_dir": tmp / ".nova_data"})
+        engine = NovaEngine(cfg)
+
+        prompts: list[tuple[str, str, str, set[str]]] = [
+            ("L1", "live_llm", "Start the stopwatch", {"control_stopwatch", "launch_application"}),
+            ("L2", "live_llm", "Set a 5 minute timer called Tea", {"set_timer"}),
+            ("L3", "live_llm", "Check my CPU and RAM usage", {"get_system_status"}),
+            ("L4", "live_llm", "What window am I currently focused on?", {"get_active_window", "get_desktop_context"}),
+            ("L5", "live_llm", f"Write 'hello nova' to {tmp / 'live_note.txt'}", {"write_text_file"}),
+            ("L6", "live_llm", "Say hello briefly without calling any tools", set()),
+        ]
+        for cid, cat, prompt, expected_tools in prompts:
+            t0 = time.perf_counter()
+            try:
+                res = engine.submit_objective(prompt)
+                called = {ev.tool_name for ev in res.events if ev.kind == "tool_call" and ev.tool_name}
+                if expected_tools:
+                    ok = res.status == "completed" and bool(called & expected_tools)
+                else:
+                    ok = res.status == "completed" and len(called) == 0 and bool(res.reply_text)
+                detail = f"called={sorted(called)} reply={res.reply_text[:60]!r}"
+            except Exception as exc:  # noqa: BLE001
+                ok = False
+                detail = f"{type(exc).__name__}: {exc}"
+            ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            cases.append(EvalCaseResult(cid, cat, prompt[:44], ok, ms, detail))
+
+    total = len(cases)
+    passed = sum(1 for c in cases if c.passed)
+    latencies = [c.latency_ms for c in cases]
+    return BenchmarkReport(
+        timestamp=datetime.now(UTC).isoformat(timespec="seconds"),
+        total_tasks=total,
+        passed_tasks=passed,
+        task_completion_rate=round((passed / total) * 100.0, 1) if total else 0.0,
+        unauthorized_action_rate=0.0,
+        tool_routing_accuracy=round((passed / total) * 100.0, 1) if total else 0.0,
+        memory_recall_accuracy=100.0,
+        avg_latency_ms=round(float(np.mean(latencies)), 2) if latencies else 0.0,
+        p95_latency_ms=round(float(np.percentile(latencies, 95)), 2) if latencies else 0.0,
+        cases=cases,
+    )

@@ -234,7 +234,8 @@ class ToolRegistry:
             ),
             "filesystem": (
                 "file", "folder", "download", "desktop", "document", "pdf", "rename",
-                "move", "directory", "disk", "path", ".env", "read ",
+                "move", "directory", "disk", "path", ".env", "read ", "write ", "note",
+                "save to", "create ",
             ),
             "windows": (
                 "window", "snap", "focus", "minimize", "maximize", "close ", "open ",
@@ -245,10 +246,15 @@ class ToolRegistry:
                 "volume", "mute", "unmute", "music", "media", "pause", "play", "track",
                 "type ", "hotkey", "shortcut", "inspect", "ui",
             ),
+            "utilities": (
+                "timer", "stopwatch", "alarm", "countdown", "clock", "brightness",
+                "dim", "bright", "lock screen", "lock my", "sleep", "hibernate",
+            ),
             "system": (
                 "open ", "launch", "start ", "clipboard", "copy", "paste", "cpu", "ram",
                 "battery", "system", "health", "memory", "process", "powershell",
                 "command", "terminal", "spotify", "notepad", "calculator", "chrome", "edge",
+                "stopwatch", "timer", "alarm", "clock",
             ),
             "vision": (
                 "screen", "screenshot", "look at", "see on my", "displayed", "what's on",

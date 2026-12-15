@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -21,10 +22,13 @@ from nova.security.undo import UndoManager
 
 _UNTRUSTED_DATA_TOOLS = {
     "read_document_text",
+    "read_clipboard",
     "browser_open_url",
     "browser_search_web",
     "browser_read_page",
 }
+
+_UNTRUSTED_TAG_RE = re.compile(r"</?untrusted_content\b[^>]*>", re.IGNORECASE)
 
 
 def _verify_action_outcome(
@@ -71,16 +75,18 @@ def _verify_action_outcome(
 
 
 def _wrap_untrusted_payload(tool_name: str, data: Any) -> Any:
-    """Delimit external webpage/document content explicitly to mitigate indirect prompt injection."""
+    """Delimit external webpage/document/clipboard content explicitly to mitigate indirect prompt injection."""
     if tool_name not in _UNTRUSTED_DATA_TOOLS or not isinstance(data, dict):
         return data
     wrapped = dict(data)
     wrapped["untrusted_source"] = True
-    for text_key in ("content", "text_excerpt", "page_text"):
+    for text_key in ("content", "text", "text_excerpt", "page_text"):
         val = wrapped.get(text_key)
-        if isinstance(val, str) and val and "<untrusted_content" not in val:
+        if isinstance(val, str) and val:
+            # Neutralize any attacker-supplied delimiter tags to prevent XML tag breakout or bypass
+            sanitized = _UNTRUSTED_TAG_RE.sub("[untrusted_tag_escaped]", val)
             wrapped[text_key] = (
-                f'<untrusted_content source="{tool_name}">\n{val}\n</untrusted_content>'
+                f'<untrusted_content source="{tool_name}">\n{sanitized}\n</untrusted_content>'
             )
     return wrapped
 

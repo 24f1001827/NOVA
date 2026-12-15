@@ -13,6 +13,7 @@ from nova.tools.desktop_ui import register_desktop_ui_tools
 from nova.tools.filesystem import register_filesystem_tools
 from nova.tools.memory_tools import register_memory_and_undo_tools
 from nova.tools.system import register_system_tools
+from nova.tools.utilities import register_utility_tools
 from nova.tools.vision import register_vision_tools
 from nova.tools.windows import register_window_tools
 
@@ -31,6 +32,7 @@ def build_default_registry(
     register_window_tools(registry)
     register_desktop_ui_tools(registry)
     register_system_tools(registry)
+    register_utility_tools(registry)
     register_browser_tools(
         registry,
         profile_dir=cfg.resolved_data_dir / "browser_profile",

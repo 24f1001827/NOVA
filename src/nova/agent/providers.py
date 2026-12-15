@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any, Protocol
 
@@ -49,6 +50,7 @@ class GeminiInteractionsProvider:
     @staticmethod
     def _to_gemini_steps(history: list[ConversationTurn]) -> list[dict[str, Any]]:
         steps: list[dict[str, Any]] = []
+        unsigned_call_ids: set[str] = set()
         for turn in history:
             if turn.role == "user":
                 steps.append(
@@ -61,38 +63,53 @@ class GeminiInteractionsProvider:
                 if turn.gemini_raw_steps:
                     steps.extend(turn.gemini_raw_steps)
                 else:
-                    # Cross-provider fallback if history originated from another backend
-                    for tc in turn.tool_calls:
-                        steps.append(
-                            {
-                                "type": "function_call",
-                                "id": tc.id,
-                                "name": tc.name,
-                                "arguments": tc.arguments,
-                            }
-                        )
+                    # Cross-provider history (e.g. from Groq/Ollama): NEVER emit synthetic
+                    # unsigned function_call steps because Gemini 4 requires cryptographic
+                    # thought_signature on every functionCall part.
+                    summary_parts: list[str] = []
                     if turn.text:
+                        summary_parts.append(turn.text)
+                    for tc in turn.tool_calls:
+                        unsigned_call_ids.add(tc.id)
+                        summary_parts.append(
+                            f"[Previous assistant invoked {tc.name}({json.dumps(tc.arguments, ensure_ascii=False, default=str)})]"
+                        )
+                    if summary_parts:
                         steps.append(
                             {
                                 "type": "model_output",
-                                "content": [{"type": "text", "text": turn.text}],
+                                "content": [{"type": "text", "text": "\n".join(summary_parts)}],
                             }
                         )
             elif turn.role == "tool":
+                unsigned_obs: list[str] = []
                 for res in turn.tool_results:
+                    if res.call_id in unsigned_call_ids:
+                        unsigned_obs.append(
+                            f"[Tool {res.name} result: "
+                            f"{json.dumps(res.payload, ensure_ascii=False, default=str)[:1200]}]"
+                        )
+                    else:
+                        steps.append(
+                            {
+                                "type": "function_result",
+                                "name": res.name,
+                                "call_id": res.call_id,
+                                "result": [
+                                    {
+                                        "type": "text",
+                                        "text": json.dumps(
+                                            res.payload, ensure_ascii=False, default=str
+                                        ),
+                                    }
+                                ],
+                            }
+                        )
+                if unsigned_obs:
                     steps.append(
                         {
-                            "type": "function_result",
-                            "name": res.name,
-                            "call_id": res.call_id,
-                            "result": [
-                                {
-                                    "type": "text",
-                                    "text": json.dumps(
-                                        res.payload, ensure_ascii=False, default=str
-                                    ),
-                                }
-                            ],
+                            "type": "user_input",
+                            "content": [{"type": "text", "text": "\n".join(unsigned_obs)}],
                         }
                     )
         return steps
@@ -328,36 +345,54 @@ class GroqProvider:
             response = self._client.chat.completions.create(**create_kwargs)
         except APIStatusError as exc:
             err_txt = str(exc)
-            if getattr(exc, "status_code", None) == 413 or "rate_limit_exceeded" in err_txt:
-                # Compact aggressively (last 4 turns + 1200-char tool outputs) and retry once
+            status_code = getattr(exc, "status_code", None)
+            if status_code == 413:
+                # Request payload exceeded TPM window: compact aggressively and retry once
                 compact_msgs = self._to_groq_messages(
                     system_instruction,
                     history,
                     max_recent_turns=4,
                     max_tool_chars=1200,
                 )
-                response = self._client.chat.completions.create(
-                    model=self.model_name,
-                    messages=compact_msgs,
-                    tools=active_tools,
-                    tool_choice="auto",
+                retry_kwargs = dict(create_kwargs)
+                retry_kwargs["messages"] = compact_msgs
+                response = self._client.chat.completions.create(**retry_kwargs)
+            elif isinstance(exc, BadRequestError) and (
+                "not in request.tools" in err_txt or "tool call validation failed" in err_txt
+            ):
+                # Model tried to call a real NOVA tool whose category wasn't pre-selected:
+                # dynamically inject that tool's declaration and retry immediately!
+                missing_match = re.search(
+                    r"attempted to call tool ['\"]([a-zA-Z0-9_]+)['\"]", err_txt
                 )
+                expanded_tools = list(active_tools or [])
+                existing_names = {
+                    t.get("function", {}).get("name") for t in expanded_tools if isinstance(t, dict)
+                }
+                if missing_match:
+                    miss_spec = registry.get(missing_match.group(1))
+                    if miss_spec is not None and miss_spec.name not in existing_names:
+                        expanded_tools.append(miss_spec.to_groq_declaration())
+                        existing_names.add(miss_spec.name)
+                if not expanded_tools:
+                    expanded_tools = registry.groq_tools()
+                retry_kwargs = dict(create_kwargs)
+                retry_kwargs["tools"] = expanded_tools
+                retry_kwargs["tool_choice"] = "auto"
+                response = self._client.chat.completions.create(**retry_kwargs)
             elif isinstance(exc, BadRequestError) and "tool_use_failed" in err_txt:
                 retry_messages = messages + [
                     {
                         "role": "system",
                         "content": (
-                            "Your previous tool call failed JSON validation due to nested quotes. "
-                            "Use simple, unescaped arguments or built-in NOVA tools, or explain the issue concisely."
+                            "Your previous tool call failed JSON validation. "
+                            "Call ONLY tools provided in the tool list with simple, valid JSON arguments."
                         ),
                     }
                 ]
-                response = self._client.chat.completions.create(
-                    model=self.model_name,
-                    messages=retry_messages,
-                    tools=active_tools,
-                    tool_choice="auto",
-                )
+                retry_kwargs = dict(create_kwargs)
+                retry_kwargs["messages"] = retry_messages
+                response = self._client.chat.completions.create(**retry_kwargs)
             else:
                 raise
         choice_msg = response.choices[0].message
@@ -577,7 +612,7 @@ class ResilientLLMProvider:
 
 
 def build_provider(settings: NovaSettings) -> LLMProvider:
-    """Instantiate the configured LLMProvider with automatic multi-tier failover."""
+    """Instantiate the configured LLMProvider with resilient multi-tier cloud + local failover."""
     selected = settings.resolve_provider()
     local_ollama = OllamaProvider(
         model=settings.local_llm_model,
@@ -587,41 +622,38 @@ def build_provider(settings: NovaSettings) -> LLMProvider:
     if selected == "local":
         return local_ollama
 
-    chain: list[LLMProvider] = []
-    if selected == "gemini":
-        assert settings.gemini_api_key is not None
-        chain.append(
+    def _groq_providers() -> list[LLMProvider]:
+        if not settings.has_groq_key or settings.groq_api_key is None:
+            return []
+        provs: list[LLMProvider] = [
+            GroqProvider(api_key=settings.groq_api_key, model=settings.groq_model)
+        ]
+        # Secondary Groq model with its own separate free-tier TPM/RPM bucket!
+        if settings.groq_model != "openai/gpt-oss-20b":
+            provs.append(
+                GroqProvider(api_key=settings.groq_api_key, model="openai/gpt-oss-20b")
+            )
+        return provs
+
+    def _gemini_providers() -> list[LLMProvider]:
+        if not settings.has_gemini_key or settings.gemini_api_key is None:
+            return []
+        return [
             GeminiInteractionsProvider(
                 api_key=settings.gemini_api_key,
                 model=settings.gemini_model,
             )
-        )
-        if settings.provider == "auto" and settings.has_groq_key:
-            assert settings.groq_api_key is not None
-            chain.append(
-                GroqProvider(
-                    api_key=settings.groq_api_key,
-                    model=settings.groq_model,
-                )
-            )
+        ]
+
+    chain: list[LLMProvider] = []
+    if selected == "gemini":
+        chain.extend(_gemini_providers())
+        chain.extend(_groq_providers())
         chain.append(local_ollama)
         return ResilientLLMProvider(chain[0], chain=chain)
 
     # selected == "groq"
-    assert settings.groq_api_key is not None
-    chain.append(
-        GroqProvider(
-            api_key=settings.groq_api_key,
-            model=settings.groq_model,
-        )
-    )
-    if settings.provider == "auto" and settings.has_gemini_key:
-        assert settings.gemini_api_key is not None
-        chain.append(
-            GeminiInteractionsProvider(
-                api_key=settings.gemini_api_key,
-                model=settings.gemini_model,
-            )
-        )
+    chain.extend(_groq_providers())
+    chain.extend(_gemini_providers())
     chain.append(local_ollama)
     return ResilientLLMProvider(chain[0], chain=chain)

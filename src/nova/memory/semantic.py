@@ -266,6 +266,14 @@ class HybridMemoryEngine:
             rows_by_id[rid] = d
             scores[rid] = scores.get(rid, 0.0) + (sim * 0.08) + (1.0 / (25.0 + rank_idx + 1))
 
+        # Apply candidate-normalized recency boost so newer/updated facts outrank superseded older ones
+        if len(scores) > 1:
+            min_rid = min(scores)
+            max_rid = max(scores)
+            span = max(1, max_rid - min_rid)
+            for rid in list(scores):
+                scores[rid] += 0.025 * ((rid - min_rid) / span)
+
         ranked_ids = sorted(scores, key=lambda rid: scores[rid], reverse=True)[:limit]
         output: list[dict[str, Any]] = []
         for rid in ranked_ids:

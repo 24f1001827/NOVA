@@ -54,6 +54,7 @@ from nova.desktop.orb_overlay import NovaStatusOrbOverlay
 from nova.desktop.startup import is_windows_startup_enabled, set_windows_startup_enabled
 from nova.voice.audio_io import BargeInAudioPlayer, MicrophoneRecorder
 from nova.voice.hotkeys import GlobalHotkey
+from nova.voice.local_wake import LocalWakeWordVerifier
 from nova.voice.stt import build_stt_provider
 from nova.voice.wake_word import WakeWordGate
 
@@ -436,9 +437,10 @@ class _HandsFreeWakeWorker(QThread):
         recorder = MicrophoneRecorder(
             vad_threshold=self.engine.settings.vad_energy_threshold
         )
-        # Keep warm STT HTTP client alive across utterances (eliminates cold TLS handshakes)
+        # Keep warm STT HTTP client & 100% local on-device wake-word gatekeeper
         cached_stt: object | None = None
         cached_stt_key: tuple[str, str | None, str | None] | None = None
+        local_wake = LocalWakeWordVerifier(model_size="tiny.en")
 
         while not self._stop_event.is_set():
             if self._paused_event.is_set():
@@ -471,6 +473,16 @@ class _HandsFreeWakeWorker(QThread):
                 self.audio_level.emit(0.0)
                 if not wav_bytes or self._stop_event.is_set() or self._paused_event.is_set():
                     continue
+
+                # 100% on-device local wake-word gatekeeper when in standby (NOT in active follow-up):
+                # drops background human room chatter locally with ZERO cloud STT calls!
+                if self._gate.enabled and not self._gate.in_followup_window and local_wake.active:
+                    woke, _local_txt, verified_locally = local_wake.verify_wake_phrase(
+                        wav_bytes,
+                        wake_phrase=self._gate.wake_phrase,
+                    )
+                    if verified_locally and not woke:
+                        continue
 
                 stt_key = (
                     self.engine.settings.stt_provider,
@@ -547,6 +559,7 @@ class NovaDesktopApp(QMainWindow):
         )
         self._speak_responses = True
         self._tts_provider: object | None = None
+        self._last_turn_was_voice = False
         self._agent_worker: _AgentWorker | None = None
         self._voice_worker: _VoiceCaptureWorker | None = None
         self._handsfree_worker: _HandsFreeWakeWorker | None = None
@@ -1178,6 +1191,10 @@ class NovaDesktopApp(QMainWindow):
         self.wake_word_in.setPlaceholderText("hey nova (leave blank for open hands-free)")
         self.wake_word_in.setText(self.engine.settings.wake_word)
 
+        self.followup_sec_in = QLineEdit()
+        self.followup_sec_in.setPlaceholderText("8 (seconds; set 0 for strict wake-word only)")
+        self.followup_sec_in.setText(str(int(self.engine.settings.conversation_timeout_seconds)))
+
         self.handsfree_chk = QCheckBox(
             "Enable always-on Hands-Free wake word (works while minimized in tray)"
         )
@@ -1212,6 +1229,7 @@ class NovaDesktopApp(QMainWindow):
         form.addRow("Voice (TTS) Provider", self.tts_combo)
         form.addRow("Output Speaker", self.speaker_combo)
         form.addRow("Wake Phrase", self.wake_word_in)
+        form.addRow("Follow-Up Window (s)", self.followup_sec_in)
         form.addRow("Hands-Free", self.handsfree_chk)
         form.addRow("Voice Barge-In", self.barge_in_chk)
         form.addRow("Floating Orb", self.orb_chk)
@@ -1478,7 +1496,7 @@ class NovaDesktopApp(QMainWindow):
             self.mini_hud.raise_()
 
     def _on_handsfree_command(self, command: str) -> None:
-        self._run_objective(command)
+        self._run_objective(command, from_voice=True)
 
     # ------------------------------------------------------------------
     # Navigation & Status
@@ -1654,7 +1672,7 @@ class NovaDesktopApp(QMainWindow):
 
     def _on_voice_transcript(self, text: str) -> None:
         self._reset_mic_btn()
-        self._run_objective(text)
+        self._run_objective(text, from_voice=True)
 
     def _on_voice_error(self, err: str) -> None:
         self._reset_mic_btn()
@@ -1669,7 +1687,8 @@ class NovaDesktopApp(QMainWindow):
             self._tts_provider = build_tts_provider(self.engine.settings)
         return self._tts_provider
 
-    def _run_objective(self, objective: str) -> None:
+    def _run_objective(self, objective: str, *, from_voice: bool = False) -> None:
+        self._last_turn_was_voice = from_voice
         self._set_handsfree_paused(True)
         if self._agent_worker is not None and self._agent_worker.isRunning():
             self._agent_worker.cancel()
@@ -1723,10 +1742,15 @@ class NovaDesktopApp(QMainWindow):
         self._set_state("listening", "Listening...")
 
     def _on_agent_worker_done(self) -> None:
-        # Extend the natural follow-up conversation window AFTER NOVA finishes speaking
-        # so you get a full 25s of back-and-forth without repeating the wake word!
+        # Only extend the follow-up window if this turn was initiated by voice (never typed chat),
+        # and only when conversation_timeout_seconds > 0!
         if not self.approval_frame.isVisible():
-            if self._handsfree_worker is not None and self._handsfree_enabled:
+            if (
+                self._last_turn_was_voice
+                and self._handsfree_worker is not None
+                and self._handsfree_enabled
+                and self.engine.settings.conversation_timeout_seconds > 0
+            ):
                 self._handsfree_worker.extend_conversation_window()
             self._set_handsfree_paused(False)
 
@@ -1757,6 +1781,8 @@ class NovaDesktopApp(QMainWindow):
 
     def _on_agent_error(self, err: str) -> None:
         self._set_state("idle", "Error")
+        short = "Rate limited" if "429" in err else "Models busy"
+        self.status_orb.show_brief_notice(short, state="error", duration_ms=2600)
         self._append_chat_block("system", f"Error: {err}")
 
     # ------------------------------------------------------------------
@@ -1883,6 +1909,10 @@ class NovaDesktopApp(QMainWindow):
         speaker_text = self.speaker_combo.currentText().strip()
         speaker_val = "" if speaker_text == "System Default" else speaker_text
         wake_val = self.wake_word_in.text().strip()
+        try:
+            followup_val = max(0.0, min(60.0, float(self.followup_sec_in.text().strip() or "8")))
+        except ValueError:
+            followup_val = 8.0
         hf_enabled = self.handsfree_chk.isChecked()
         barge_in_enabled = self.barge_in_chk.isChecked()
         orb_enabled = self.orb_chk.isChecked()
@@ -1896,6 +1926,7 @@ class NovaDesktopApp(QMainWindow):
         s.tts_provider = tts_val  # type: ignore[assignment]
         s.audio_output_device = speaker_val
         s.wake_word = wake_val
+        s.conversation_timeout_seconds = followup_val
         s.handsfree_enabled = hf_enabled
         s.voice_barge_in = barge_in_enabled
         s.show_floating_orb = orb_enabled
@@ -1927,6 +1958,7 @@ class NovaDesktopApp(QMainWindow):
             "NOVA_TTS_PROVIDER": tts_val,
             "NOVA_AUDIO_OUTPUT": speaker_val,
             "NOVA_WAKE_WORD": wake_val,
+            "NOVA_CONVERSATION_TIMEOUT": str(followup_val),
             "NOVA_HANDSFREE_ENABLED": "true" if hf_enabled else "false",
             "NOVA_VOICE_BARGE_IN": "true" if barge_in_enabled else "false",
             "NOVA_SHOW_FLOATING_ORB": "true" if orb_enabled else "false",
@@ -1947,7 +1979,9 @@ class NovaDesktopApp(QMainWindow):
 
         self.engine.reload_runtime_settings()
 
-        env_path = Path(__file__).resolve().parents[3] / ".env"
+        from nova.config import get_env_file_path
+
+        env_path = get_env_file_path()
         update_env_settings(env_path, env_updates)
         self._check_first_run_onboarding()
         self._update_provider_badge()

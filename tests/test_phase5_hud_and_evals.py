@@ -37,8 +37,8 @@ def test_20_task_evaluation_benchmark_passes_with_zero_unauthorized_actions(tmp_
     report_file = tmp_path / "eval_report.json"
     report = run_benchmark_suite(report_path=report_file)
 
-    assert report.total_tasks == 42
-    assert report.passed_tasks == 42
+    assert report.total_tasks == 44
+    assert report.passed_tasks == 44
     assert report.task_completion_rate == 100.0
     assert report.unauthorized_action_rate == 0.0
     assert report.tool_routing_accuracy == 100.0
@@ -158,6 +158,53 @@ def test_markdown_to_qt_html_renders_tables_code_and_lists() -> None:
     assert "print(&#x27;hello&#x27;)" in rendered
     assert "<ul" in rendered
     assert 'href="https://example.com"' in rendered
+
+
+def test_cross_provider_gemini_steps_omit_unsigned_function_calls_and_sleep_phrase_resets_gate() -> None:
+    from nova.agent.providers import GeminiInteractionsProvider
+    from nova.agent.state import ConversationTurn, ToolCallRequest, ToolCallResultItem
+
+    # History originating from Groq (no gemini_raw_steps / thought_signature)
+    history = [
+        ConversationTurn(role="user", text="Open calculator"),
+        ConversationTurn(
+            role="assistant",
+            tool_calls=[
+                ToolCallRequest(
+                    id="groq_tc_1",
+                    name="launch_application",
+                    arguments={"target": "calculator"},
+                )
+            ],
+        ),
+        ConversationTurn(
+            role="tool",
+            tool_results=[
+                ToolCallResultItem(
+                    call_id="groq_tc_1",
+                    name="launch_application",
+                    payload={"launched": True},
+                )
+            ],
+        ),
+    ]
+    steps = GeminiInteractionsProvider._to_gemini_steps(history)
+    # Must NEVER emit synthetic unsigned function_call steps to Gemini 4
+    assert all(s.get("type") != "function_call" for s in steps)
+    assert all(s.get("type") != "function_result" for s in steps)
+
+    # Sleep phrases immediately end the follow-up window so human chatter isn't interrupted
+    gate = WakeWordGate(enabled=True, wake_phrase="hey nova", followup_window_seconds=8.0)
+    ok_wake, cmd = gate.filter_transcript("Hey NOVA, what time is it?")
+    assert ok_wake and cmd == "what time is it?"
+    assert gate.in_followup_window is True
+
+    # Exact sleep phrase "never mind" resets immediately
+    ok_stop, _ = gate.filter_transcript("never mind")
+    assert ok_stop is False
+    assert gate.in_followup_window is False
+    assert gate.filter_transcript("Hey how was your day?")[0] is False
+
 
 
 

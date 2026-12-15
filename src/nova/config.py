@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import sys
 from pathlib import Path
 from typing import Literal
 
@@ -17,6 +20,34 @@ _PLACEHOLDER_KEYS = {
 
 def _is_valid_key(value: str | None) -> bool:
     return bool(value and value.strip() not in _PLACEHOLDER_KEYS)
+
+
+def is_frozen_app() -> bool:
+    """Return True when running inside a PyInstaller-packaged Windows .exe."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_user_app_dir() -> Path:
+    """Return persistent per-user config/data directory (%APPDATA%\\NOVA when frozen, repo root in dev)."""
+    if is_frozen_app():
+        base = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
+        app_dir = base / "NOVA"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        return app_dir
+    return Path(__file__).resolve().parents[2]
+
+
+def get_env_file_path() -> Path:
+    """Return the active .env path, seeding from .env.example on first launch of a frozen .exe."""
+    app_dir = get_user_app_dir()
+    env_path = app_dir / ".env"
+    if is_frozen_app() and not env_path.exists():
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            example = Path(meipass) / ".env.example"
+            if example.exists():
+                shutil.copy2(example, env_path)
+    return env_path
 
 
 class NovaSettings(BaseSettings):
@@ -81,7 +112,7 @@ class NovaSettings(BaseSettings):
     show_floating_orb: bool = Field(default=True, alias="NOVA_SHOW_FLOATING_ORB")
     voice_barge_in: bool = Field(default=True, alias="NOVA_VOICE_BARGE_IN")
     conversation_timeout_seconds: float = Field(
-        default=25.0, alias="NOVA_CONVERSATION_TIMEOUT"
+        default=8.0, alias="NOVA_CONVERSATION_TIMEOUT"
     )
 
     # Safety & Storage
@@ -103,7 +134,7 @@ class NovaSettings(BaseSettings):
     def resolved_data_dir(self) -> Path:
         path = self.data_dir
         if not path.is_absolute():
-            path = Path(__file__).resolve().parents[2] / path
+            path = get_user_app_dir() / path
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -176,10 +207,10 @@ class NovaSettings(BaseSettings):
 
 
 def load_settings(env_file: Path | str | None = None) -> NovaSettings:
-    """Load settings, automatically locating the project root .env when present."""
+    """Load settings from %APPDATA%\\NOVA\\.env (frozen .exe) or project root .env (dev)."""
     if env_file is not None:
         return NovaSettings(_env_file=env_file)
-    default_env = Path(__file__).resolve().parents[2] / ".env"
+    default_env = get_env_file_path()
     if default_env.exists():
         return NovaSettings(_env_file=default_env)
     return NovaSettings()

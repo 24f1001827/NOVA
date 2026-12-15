@@ -32,6 +32,7 @@ _VIOLET = QColor("#8B5CF6")
 _INDIGO = QColor("#6366F1")
 _LAVENDER = QColor("#C4B5FD")
 _AMBER = QColor("#F59E0B")
+_ROSE = QColor("#F43F5E")
 
 _CANVAS_W = 360
 _CANVAS_H = 116
@@ -42,6 +43,7 @@ _STATE_TARGETS: dict[str, tuple[float, float]] = {
     "thinking": (244.0, 60.0),
     "speaking": (286.0, 62.0),
     "approval": (268.0, 60.0),
+    "error": (268.0, 58.0),
 }
 
 
@@ -136,11 +138,19 @@ class NovaStatusOrbOverlay(QWidget):
         elif normalized == "approval":
             self._status_text = "Approval"
             self._audio_target = 0.0
+        elif normalized == "error":
+            self._status_text = (text or "Model error")[:22]
+            self._audio_target = 0.0
 
         self.setToolTip(
             f"NOVA — {text or self._status_text} (Click for HUD, double-click for App, drag to move)"
         )
         self.update()
+
+    def show_brief_notice(self, text: str, *, state: str = "error", duration_ms: int = 2600) -> None:
+        """Briefly show a status/error notice on the Ambient Pill before returning to idle."""
+        self.set_status(state, text)
+        QTimer.singleShot(duration_ms, lambda: self.set_status("idle", "Ready"))
 
     def _tick(self) -> None:
         # Smooth ~280ms exponential ease for pill dimensions & ambient glow
@@ -185,8 +195,13 @@ class NovaStatusOrbOverlay(QWidget):
         cx, cy = rect.center().x(), rect.center().y()
         radius = rect.height() / 2.0
         is_amber = self._state == "approval"
-        primary = _AMBER if is_amber else _VIOLET
-        secondary = QColor("#F97316") if is_amber else _INDIGO
+        is_error = self._state == "error"
+        primary = _ROSE if is_error else (_AMBER if is_amber else _VIOLET)
+        secondary = (
+            QColor("#E11D48")
+            if is_error
+            else (QColor("#F97316") if is_amber else _INDIGO)
+        )
 
         # ---- LAYER 1 (Background): Soft purple ambient glow & expanding light ripples ----
         if self._glow_alpha > 0.16:

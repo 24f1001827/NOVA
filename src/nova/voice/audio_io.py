@@ -33,22 +33,30 @@ def wav_bytes_duration_seconds(wav_bytes: bytes) -> float:
     """Compute true duration in seconds of a WAV buffer (safe for 0xFFFFFFFF streaming headers)."""
     if not wav_bytes:
         return 0.0
-    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-        rate = wf.getframerate()
-        channels = wf.getnchannels()
-        sampwidth = wf.getsampwidth()
-        raw = wf.readframes(wf.getnframes())
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            rate = wf.getframerate()
+            channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            raw = wf.readframes(wf.getnframes())
+    except (wave.Error, EOFError, ValueError, OSError):
+        return 0.0
     bytes_per_sec = rate * channels * sampwidth
     return (len(raw) / float(bytes_per_sec)) if bytes_per_sec else 0.0
 
 
 def normalize_wav_for_playback(wav_bytes: bytes, *, lead_in_ms: int = 0) -> tuple[bytes, float]:
     """Rewrite streaming (0xFFFFFFFF) or mono WAVs into a standard fixed-header RIFF WAV + duration."""
-    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-        channels = wf.getnchannels()
-        sampwidth = wf.getsampwidth()
-        samplerate = wf.getframerate()
-        raw_frames = wf.readframes(wf.getnframes())
+    if not wav_bytes:
+        return b"", 0.0
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            samplerate = wf.getframerate()
+            raw_frames = wf.readframes(wf.getnframes())
+    except (wave.Error, EOFError, ValueError, OSError):
+        return b"", 0.0
 
     if sampwidth != 2:
         raise ValueError(f"Unsupported WAV sample width: {sampwidth * 8}-bit (expected 16-bit).")
@@ -98,9 +106,12 @@ def is_speech_like_attempt(wav_bytes: bytes, noise_floor: float = 0.015) -> bool
     if not wav_bytes:
         return False
 
-    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-        rate = wf.getframerate()
-        raw = wf.readframes(wf.getnframes())
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            rate = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+    except (wave.Error, EOFError, ValueError, OSError):
+        return False
 
     samples = np.frombuffer(raw, dtype=np.int16)
     frame_len = max(160, int(rate * 0.03))

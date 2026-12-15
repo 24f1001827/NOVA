@@ -63,6 +63,20 @@ def _undo_clipboard_write(payload: dict[str, Any]) -> str:
     return "Restored previous clipboard text."
 
 
+def _undo_file_write(payload: dict[str, Any]) -> str:
+    """Roll back a created or overwritten text file cleanly."""
+    target = Path(payload["path"])
+    existed = bool(payload.get("existed", False))
+    if not existed:
+        if target.exists():
+            target.unlink()
+            return f"Removed newly created file '{target}'."
+        return f"File '{target}' was already removed."
+    previous_content = payload.get("previous_content", "")
+    target.write_text(str(previous_content), encoding="utf-8")
+    return f"Restored previous contents of '{target}'."
+
+
 class UndoManager:
     """Persists rollback receipts in SQLite and executes deterministic undo handlers."""
 
@@ -72,6 +86,7 @@ class UndoManager:
             "file_move": _undo_file_move,
             "folder_create": _undo_folder_create,
             "clipboard_write": _undo_clipboard_write,
+            "file_write": _undo_file_write,
         }
 
     def register_handler(self, action_type: str, handler: UndoHandler) -> None:

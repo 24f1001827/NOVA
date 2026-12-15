@@ -12,9 +12,30 @@ _DEFAULT_WAKE_ALIASES = (
     "ok nova",
     "okay nova",
     "hello nova",
-    "nova",
     "hey noah",
     "hey nava",
+)
+
+_SLEEP_PHRASES = {
+    "stop",
+    "stop listening",
+    "never mind",
+    "nevermind",
+    "cancel",
+    "that's all",
+    "thats all",
+    "bye",
+    "goodbye",
+    "go to sleep",
+    "shut up",
+}
+
+
+_FALSE_POSITIVE_PREFIXES = (
+    "nova scotia",
+    "nova star",
+    "nova launcher",
+    "nova pro",
 )
 
 
@@ -32,6 +53,10 @@ def extract_wake_command(
     """
     raw = (transcript or "").strip()
     if not raw:
+        return False, ""
+
+    low_raw = raw.lower()
+    if any(low_raw.startswith(fp) for fp in _FALSE_POSITIVE_PREFIXES):
         return False, ""
 
     custom = " ".join(re.sub(r"[^\w\s]", " ", wake_phrase.lower()).split())
@@ -74,7 +99,10 @@ class WakeWordGate:
         return time.monotonic() < self._active_until
 
     def touch_active(self) -> None:
-        """Extend the active follow-up conversation window after a completed turn."""
+        """Extend the active follow-up conversation window after a completed voice turn."""
+        if self.followup_window_seconds <= 0:
+            self._active_until = 0.0
+            return
         self._active_until = time.monotonic() + self.followup_window_seconds
 
     def reset(self) -> None:
@@ -91,6 +119,10 @@ class WakeWordGate:
             return True, remainder
 
         if self.in_followup_window:
+            cleaned_lower = " ".join(re.sub(r"[^\w\s']", " ", transcript.lower()).split())
+            if cleaned_lower in _SLEEP_PHRASES:
+                self.reset()
+                return False, ""
             self.touch_active()
             return True, transcript.strip()
 
