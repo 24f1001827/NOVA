@@ -381,12 +381,39 @@ class GroqProvider:
                 retry_kwargs["tool_choice"] = "auto"
                 response = self._client.chat.completions.create(**retry_kwargs)
             elif isinstance(exc, BadRequestError) and "tool_use_failed" in err_txt:
+                # Recover directly from gpt-oss Harmony token leaks like:
+                # {"name": "get_active_window<|channel|>analysis", "arguments": ""}
+                leaked_match = re.search(
+                    r'"name"\s*:\s*"([a-zA-Z0-9_]+)<\|[^"]+?"\s*,\s*"arguments"\s*:\s*"([^"]*)"',
+                    err_txt,
+                )
+                if leaked_match:
+                    clean_name = leaked_match.group(1)
+                    raw_args_str = leaked_match.group(2).strip()
+                    if registry.get(clean_name) is not None:
+                        try:
+                            recovered_args = json.loads(raw_args_str) if raw_args_str else {}
+                        except json.JSONDecodeError:
+                            recovered_args = {}
+                        if isinstance(recovered_args, dict):
+                            return ConversationTurn(
+                                role="assistant",
+                                text="",
+                                tool_calls=[
+                                    ToolCallRequest(
+                                        id=f"recovered_{clean_name}",
+                                        name=clean_name,
+                                        arguments=recovered_args,
+                                    )
+                                ],
+                            )
                 retry_messages = messages + [
                     {
                         "role": "system",
                         "content": (
                             "Your previous tool call failed JSON validation. "
-                            "Call ONLY tools provided in the tool list with simple, valid JSON arguments."
+                            "Call ONLY tools provided in the tool list with simple, valid JSON arguments. "
+                            "Use {} for tools with no arguments and never append channel tokens to tool names."
                         ),
                     }
                 ]
@@ -545,6 +572,8 @@ _FAILOVER_ERROR_MARKERS = (
     "APIConnectionError",
     "APIStatusError",
     "ServerError",
+    "tool_use_failed",
+    "Failed to parse tool call",
 )
 
 

@@ -738,10 +738,10 @@ def run_benchmark_suite(report_path: Path | None = None) -> BenchmarkReport:
                 "cancel_timer", {"timer_id": tid}, session_id="eval"
             )
             sw_start = engine.executor.execute(
-                "control_stopwatch", {"action": "start"}, session_id="eval"
+                "control_stopwatch", {"action": "start", "open_window": False}, session_id="eval"
             )
             sw_stop = engine.executor.execute(
-                "control_stopwatch", {"action": "stop"}, session_id="eval"
+                "control_stopwatch", {"action": "stop", "open_window": False}, session_id="eval"
             )
             ok = (
                 t_res.ok
